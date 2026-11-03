@@ -4,12 +4,15 @@ services:
     container_name: ltc-testnet4-litecoind
     image: btcpayserver/litecoin:0.21.2.1-2
     volumes:
-      - ./litecoind/data:/data
+      - ./_DATA/fullnode/data:/data
     command:
       [
         "litecoind",
+        "-datadir=/data",
+        "-printtoconsole=1",
         "-testnet=1",
         "-server=1",
+        "-txindex=1",
         "-rpcuser=admin",
         "-rpcpassword=admin",
         "-rpcallowip=172.0.0.0/8",
@@ -18,7 +21,6 @@ services:
         "-zmqpubrawtx=tcp://0.0.0.0:29332",
         "-zmqpubrawblock=tcp://0.0.0.0:29332",
         "-dbcache=512",
-        "-prune=550",
         "-checkblocks=6"
       ]
     restart: unless-stopped
@@ -34,19 +36,24 @@ services:
     # build: ./anypool-stratum
 
     environment:
-      # Coin Selection (BTC, LTC, DOGE, KNF)
-      # BTC networks: mainnet, testnet3, testnet4 - others: mainnet, testnet
+      # Coin Selection
       - COIN=LTC
       - COIN_NETWORK=testnet
 
+      # Fullnode RPC
       - RPC_HOST=ltc-testnet4-litecoind
       - RPC_PORT=19332
       - RPC_USER=admin
       - RPC_PASS=admin
+
+      # Coinbase Transaction
       - REWARD_ADDR=<Your LTC testnet addr (native segwit)>
       - COINBASE_MESSAGE=/AnyPool by VU Kaunas faculty/
+
+      # Pool Settings
       - POOL_DIFFICULTY=2048
-      - POLL_DIFF_DROPPER=False
+      - POLL_DIFF_DROPPER=True
+
       - DEBUG=False
     ports:
       - "3333:3333"
