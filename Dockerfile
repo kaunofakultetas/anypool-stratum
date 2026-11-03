@@ -23,6 +23,9 @@ RUN pip install --no-cache-dir      \
     apk del .build-deps
 
 
+ARG ANYPOOL_RELEASE=dev
+ENV ANYPOOL_RELEASE=${ANYPOOL_RELEASE}
+
 
 COPY . .
 CMD ["python", "-u", "main.py"]

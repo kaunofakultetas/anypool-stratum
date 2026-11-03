@@ -10,7 +10,8 @@
 #  The values match the real KNF mainnet pool that mined
 #  block 1777 on 2026-07-14, so the block 1777 vectors in
 #  tests/vectors.py — taken from that pool's server logs and
-#  accepted by the network — are known-good end to end.
+#  accepted by the network — are known-good end to end. That
+#  pool predates the anypool tag, so the tag is pinned off.
 #
 #  The suite runs under unittest discovery started in this
 #  directory, with the repository root as the working
@@ -40,3 +41,10 @@ os.environ["DEBUG"] = "false"
 # first. The one test that wants the dropper ON patches the
 # config attribute for its own scope (test_cn_server.py).
 os.environ["POLL_DIFF_DROPPER"] = "false"
+
+# Pinned OFF: the vectors predate the anypool tag
+# (test_coinbase.py switches it on). Imported after the pins
+# above, as it loads config.py.
+from anypool.families.bitcoin import coinbase  # noqa: E402
+
+coinbase.SOFTWARE_TAG = None

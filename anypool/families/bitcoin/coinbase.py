@@ -34,6 +34,9 @@ from typing import Dict
 from anypool import coins, config, display
 
 
+SOFTWARE_TAG = "anypool"
+
+
 
 
 
@@ -113,6 +116,30 @@ def bip34_height_push(height: int) -> bytes:
 
 
 ############################################################
+# op_return_output
+############################################################
+#
+# A zero-value OP_RETURN output, as hex, carrying the data as
+# one direct push — 75 bytes at most, more raises ValueError.
+#
+# Used by:
+#   - build_coinbase_parts() (below) — the anypool tag
+############################################################
+
+def op_return_output(data: bytes) -> str:
+    if len(data) > 75:
+        raise ValueError(f"OP_RETURN data of {len(data)} bytes does not fit one direct push (75 at most)")
+    script = "6a" + f"{len(data):02x}" + data.hex()
+    return "0000000000000000" + to_varint(len(script) // 2) + script
+
+
+
+
+
+
+
+
+############################################################
 # build_coinbase_parts
 ############################################################
 #
@@ -131,9 +158,9 @@ def bip34_height_push(height: int) -> bytes:
 #   | sequence | outputs | [witness stack] | locktime
 #
 # Outputs: the full block reward to REWARD_ADDR (P2WPKH or
-# legacy P2PKH — the coin's address scheme decides), plus
-# the witness commitment output when the template provides
-# one (segwit blocks).
+# legacy P2PKH — the coin's address scheme decides), the
+# anypool tag, and the witness commitment last when the
+# template provides one (segwit blocks).
 #
 # Used by:
 #   - families/bitcoin/jobs.py — build_job()
@@ -141,12 +168,13 @@ def bip34_height_push(height: int) -> bytes:
 
 def build_coinbase_parts(template: Dict) -> Dict[str, str]:
     # STEP 1: the inputs — height, reward, the pool's message,
-    # and whether the block is segwit (the template then
-    # carries a witness commitment)
+    # the anypool tag and whether the block is segwit (the
+    # template then carries a witness commitment)
     # ========================================================
     height = int(template["height"])
     coinbase_value = int(template["coinbasevalue"])
     message_bytes = config.COINBASE_MESSAGE.encode('utf-8')
+    tag = None if SOFTWARE_TAG is None else f"{SOFTWARE_TAG}/{config.ANYPOOL_RELEASE}"
 
     witness_commitment_hex = template.get("default_witness_commitment")
     has_witness = witness_commitment_hex is not None
@@ -184,9 +212,15 @@ def build_coinbase_parts(template: Dict) -> Dict[str, str]:
     outputs.append(payout_output)
 
 
-    # STEP 5: output 1 — the witness commitment (zero value),
+    # STEP 5: output 1 — the anypool tag (software/release)
+    # =====================================================
+    if tag is not None:
+        outputs.append(op_return_output(tag.encode('utf-8')))
+
+
+    # STEP 6: last output — the witness commitment (zero value),
     # required for segwit blocks
-    # =======================================================
+    # ==========================================================
     if witness_commitment_hex:
         witness_output = (
             "0000000000000000" +
@@ -198,7 +232,7 @@ def build_coinbase_parts(template: Dict) -> Dict[str, str]:
     output_count_vi = to_varint(len(outputs))
 
 
-    # STEP 6: TXID serialization (always without witness data)
+    # STEP 7: TXID serialization (always without witness data)
     # — this is what miners hash and what goes into the merkle
     # tree.
     # ========================================================
@@ -212,7 +246,7 @@ def build_coinbase_parts(template: Dict) -> Dict[str, str]:
     )
 
 
-    # STEP 7: full serialization — identical unless the block
+    # STEP 8: full serialization — identical unless the block
     # is segwit, in which case the marker/flag bytes ("00"
     # "01") and the witness reserved value are added for block
     # submission.
@@ -236,6 +270,7 @@ def build_coinbase_parts(template: Dict) -> Dict[str, str]:
         "Height:".ljust(25) +                 str(height),
         "Coinbase value:".ljust(25) +         str(coinbase_value),
         "Message bytes:".ljust(25) +          str(message_bytes),
+        "Software tag:".ljust(25) +           str(tag),
         "Witness commitment hex:".ljust(25) + str(witness_commitment_hex),
         "Has witness:".ljust(25) +            str(has_witness),
     ])

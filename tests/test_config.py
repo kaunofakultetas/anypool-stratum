@@ -16,6 +16,7 @@
 #      coin with none set passes
 #
 #  The settings themselves are covered in tests/test_coins.py.
+#  An overlong ANYPOOL_RELEASE stops the pool too.
 #
 #  Used by:
 #    - unittest discovery (run inside the stratum container)
@@ -192,6 +193,57 @@ class TestCoinSettingsValidation(unittest.TestCase):
         for coin, address in (("BTC", BTC_ADDRESS), ("DOGE", DOGE_ADDRESS)):
             with self.subTest(coin=coin), coin_without_mweb(coin, address):
                 config.validate()
+
+
+
+
+
+
+
+
+############################################################
+# TestReleaseValidation
+############################################################
+#
+# config.validate() over ANYPOOL_RELEASE.
+############################################################
+
+class TestReleaseValidation(unittest.TestCase):
+
+
+
+
+
+
+    ############################################################
+    # test_a_release_up_to_64_bytes_passes
+    ############################################################
+    #
+    # A date, dev and the 64-byte maximum pass.
+    ############################################################
+
+    def test_a_release_up_to_64_bytes_passes(self):
+        for release in ("20261103", "dev", "x" * 64):
+            with self.subTest(release=release), mock.patch("anypool.config.ANYPOOL_RELEASE", release):
+                config.validate()
+
+
+
+
+
+
+    ############################################################
+    # test_a_longer_release_stops_the_pool_naming_the_setting
+    ############################################################
+    #
+    # 65 bytes stops the pool at boot, naming the setting.
+    ############################################################
+
+    def test_a_longer_release_stops_the_pool_naming_the_setting(self):
+        with mock.patch("anypool.config.ANYPOOL_RELEASE", "x" * 65):
+            with self.assertRaises(SystemExit) as stopped:
+                config.validate()
+        self.assertIn("ANYPOOL_RELEASE", str(stopped.exception))
 
 
 

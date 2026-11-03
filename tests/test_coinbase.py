@@ -8,15 +8,26 @@
 #  Around it, the two encoders the coinbase is written with:
 #  the Bitcoin varint and the BIP34 height push.
 #
+#  TestSoftwareTag covers the anypool OP_RETURN tag, which is
+#  off for the rest of the suite (tests/__init__.py).
+#
 #  Used by:
 #    - unittest discovery (run inside the stratum container)
 ############################################################
 
 
 import unittest
+from unittest import mock
 
-from anypool.families.bitcoin.coinbase import bip34_height_push, build_coinbase_parts, to_varint
+from anypool.families.bitcoin import coinbase
+from anypool.families.bitcoin.coinbase import bip34_height_push, build_coinbase_parts, op_return_output, to_varint
 from tests import vectors
+
+
+RELEASE = "20261103"
+
+# Zero value, OP_RETURN, one push of the tag
+TAG_OUTPUT = "0000000000000000" + "12" + "6a10" + b"anypool/20261103".hex()
 
 
 
@@ -179,6 +190,203 @@ class TestBuildCoinbaseParts(unittest.TestCase):
 
         self.assertEqual(parts["coinb1_txid"], parts["coinb1_full"])
         self.assertEqual(parts["coinb2_txid"], parts["coinb2_full"])
+
+
+
+
+
+
+
+
+############################################################
+# coinbase_outputs
+############################################################
+#
+# The outputs of a whole coinbase (either serialization),
+# each as hex.
+#
+# Used by:
+#   - TestSoftwareTag (below)
+############################################################
+
+def coinbase_outputs(transaction_hex):
+    data = bytes.fromhex(transaction_hex)
+
+    def varint(at):
+        first = data[at]
+        if first < 0xfd:
+            return first, at + 1
+        width = {0xfd: 2, 0xfe: 4, 0xff: 8}[first]
+        return int.from_bytes(data[at + 1:at + 1 + width], "little"), at + 1 + width
+
+    at = 4
+    if data[at:at + 2] == b"\x00\x01":
+        at += 2
+    _, at = varint(at)
+    at += 36
+    script_length, at = varint(at)
+    at += script_length + 4
+
+    count, at = varint(at)
+    outputs = []
+    for _ in range(count):
+        start = at
+        script_length, at = varint(at + 8)
+        at += script_length
+        outputs.append(data[start:at].hex())
+    return outputs
+
+
+
+
+
+
+
+
+############################################################
+# whole_coinbase
+############################################################
+#
+# One serialization of the coinbase, completed with block
+# 1777's extranonces.
+#
+# Used by:
+#   - TestSoftwareTag (below)
+############################################################
+
+def whole_coinbase(parts, variant):
+    return parts[f"coinb1_{variant}"] + vectors.EXTRANONCE1 + vectors.EXTRANONCE2 + parts[f"coinb2_{variant}"]
+
+
+
+
+
+
+
+
+############################################################
+# TestSoftwareTag
+############################################################
+#
+# The anypool tag output, switched on for each case.
+############################################################
+
+class TestSoftwareTag(unittest.TestCase):
+
+
+
+
+
+
+    ############################################################
+    # setUp
+    ############################################################
+    #
+    # Tag on, at RELEASE.
+    ############################################################
+
+    def setUp(self):
+        for patch in (mock.patch.object(coinbase, "SOFTWARE_TAG", "anypool"),
+                      mock.patch("anypool.config.ANYPOOL_RELEASE", RELEASE)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+
+
+
+
+
+    ############################################################
+    # test_the_tag_sits_between_the_payout_and_the_commitment
+    ############################################################
+    #
+    # Payout, tag, then the witness commitment, still last.
+    ############################################################
+
+    def test_the_tag_sits_between_the_payout_and_the_commitment(self):
+        outputs = coinbase_outputs(whole_coinbase(build_coinbase_parts(vectors.TEMPLATE), "txid"))
+        commitment = vectors.TEMPLATE["default_witness_commitment"]
+
+        self.assertEqual(len(outputs), 3)
+        self.assertIn(outputs[0], vectors.COINB2)
+        self.assertEqual(outputs[1], TAG_OUTPUT)
+        self.assertEqual(outputs[2], "0000000000000000" + to_varint(len(commitment) // 2) + commitment)
+
+
+
+
+
+
+    ############################################################
+    # test_both_serializations_carry_the_tag
+    ############################################################
+    #
+    # In what miners hash and in what the node receives.
+    ############################################################
+
+    def test_both_serializations_carry_the_tag(self):
+        parts = build_coinbase_parts(vectors.TEMPLATE)
+
+        self.assertEqual(coinbase_outputs(whole_coinbase(parts, "full")),
+                         coinbase_outputs(whole_coinbase(parts, "txid")))
+        self.assertIn(TAG_OUTPUT, parts["coinb2_txid"])
+
+
+
+
+
+
+    ############################################################
+    # test_a_coinbase_without_witness_carries_the_tag_last
+    ############################################################
+    #
+    # Without segwit: payout, then tag.
+    ############################################################
+
+    def test_a_coinbase_without_witness_carries_the_tag_last(self):
+        template = dict(vectors.TEMPLATE)
+        del template["default_witness_commitment"]
+
+        outputs = coinbase_outputs(whole_coinbase(build_coinbase_parts(template), "txid"))
+
+        self.assertEqual(len(outputs), 2)
+        self.assertEqual(outputs[1], TAG_OUTPUT)
+
+
+
+
+
+
+    ############################################################
+    # test_the_tag_names_the_release_the_image_was_built_as
+    ############################################################
+    #
+    # The tag names ANYPOOL_RELEASE (dev for a local build).
+    ############################################################
+
+    def test_the_tag_names_the_release_the_image_was_built_as(self):
+        with mock.patch("anypool.config.ANYPOOL_RELEASE", "dev"):
+            parts = build_coinbase_parts(vectors.TEMPLATE)
+
+        self.assertIn(op_return_output(b"anypool/dev"), parts["coinb2_txid"])
+        self.assertNotIn(b"anypool/20261103".hex(), parts["coinb2_txid"])
+
+
+
+
+
+
+    ############################################################
+    # test_a_tag_too_long_for_one_push_is_refused
+    ############################################################
+    #
+    # More than one direct push (75 bytes) is refused.
+    ############################################################
+
+    def test_a_tag_too_long_for_one_push_is_refused(self):
+        self.assertEqual(op_return_output(b"x" * 75)[16:22], "4d6a4b")
+        with self.assertRaises(ValueError):
+            op_return_output(b"x" * 76)
 
 
 

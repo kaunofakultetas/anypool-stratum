@@ -21,9 +21,10 @@
 #    - coins/__init__.py    — active() reads COIN
 #    - display.py           — DEBUG, the startup banner
 #    - families/bitcoin/    — coinbase (REWARD_ADDR,
-#                             COIN_NETWORK, COINBASE_MESSAGE),
-#                             server (pool difficulty and
-#                             its dropper), runner (port)
+#                             COIN_NETWORK, COINBASE_MESSAGE,
+#                             ANYPOOL_RELEASE), server (pool
+#                             difficulty and its dropper),
+#                             runner (port)
 #    - families/cryptonote/ — server (REWARD_ADDR, pool
 #                             difficulty and its dropper),
 #                             runner (port)
@@ -79,6 +80,7 @@ RPC_URL = f"http://{RPC_HOST}:{RPC_PORT}"
 
 REWARD_ADDR = os.getenv("REWARD_ADDR")
 COINBASE_MESSAGE = os.getenv("COINBASE_MESSAGE", "/AnyPool by VU Kaunas faculty/")
+ANYPOOL_RELEASE = os.getenv("ANYPOOL_RELEASE", "dev")
 
 
 
@@ -134,7 +136,8 @@ DEBUG = os.getenv("DEBUG", "false").lower() == "true"
 # MWEB judges its peg-in settings itself, and peg-in
 # settings given for a coin without MWEB would do nothing,
 # so they stop the pool rather than leave the operator
-# believing a peg-in is set up.
+# believing a peg-in is set up. ANYPOOL_RELEASE is capped at
+# 64 bytes so the coinbase tag fits its one push.
 #
 # (The anypool.coins imports are deliberately local:
 # coins/__init__.py imports config as well, inside active(),
@@ -174,3 +177,7 @@ def validate() -> None:
         raise SystemExit(f"[CONFIG] MWEB_PEGIN_* is set, but {COIN} has no MWEB")
     if pegin is not None and pegin.problem():
         raise SystemExit(f"[CONFIG] {pegin.problem()}")
+
+    if len(ANYPOOL_RELEASE.encode("utf-8")) > 64:
+        raise SystemExit(f"[CONFIG] ANYPOOL_RELEASE '{ANYPOOL_RELEASE[:80]}' is longer than 64 bytes, "
+                         f"too long for the coinbase tag")
