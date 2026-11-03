@@ -171,6 +171,10 @@ class StratumConnection(BaseStratumConnection):
     # none exists yet — so the miner can start hashing
     # without waiting for the next broadcast.
     #
+    # From the reply on the connection counts as subscribed:
+    # broadcasts include it and the handshake deadline is off
+    # (stratum/base.py).
+    #
     # Used by:
     #   - process_message() (above)
     ############################################################
@@ -190,6 +194,11 @@ class StratumConnection(BaseStratumConnection):
             self.extra_nonce1,
             extra_nonce2_size
         ]
+
+        # Subscribed before the reply goes out: send_response()
+        # writes it before it first yields, so a broadcast can
+        # only ever follow the extranonce1 the miner needs for it
+        self.subscribed = True
         await self.send_response(msg_id, response)
 
         # Push current difficulty right away

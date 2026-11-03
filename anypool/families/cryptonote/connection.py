@@ -317,6 +317,11 @@ class CnConnection(BaseStratumConnection):
     # The reply carries the session id and the first job, so
     # the miner starts hashing on the spot.
     #
+    # A login answered with a job makes the connection
+    # subscribed: broadcasts include it from then on and the
+    # handshake deadline is off (stratum/base.py). A login
+    # refused for lack of work leaves it as it was.
+    #
     # Used by:
     #   - process_message()
     ############################################################
@@ -344,6 +349,10 @@ class CnConnection(BaseStratumConnection):
                                      as_rpc_error("Pool has no work yet, try again"))
             return
 
+        # Subscribed before the reply goes out: send_response()
+        # writes it before it first yields, so a pushed job can
+        # only ever follow the session id it belongs to
+        self.subscribed = True
         await self.send_response(msg_id, {
             "id": self.session_id,
             "job": self.job_payload(),

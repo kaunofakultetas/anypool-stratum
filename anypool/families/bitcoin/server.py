@@ -36,6 +36,7 @@
 ############################################################
 
 
+import asyncio
 from typing import Dict
 
 from anypool import coins, config, display
@@ -95,9 +96,9 @@ MWEB_STALL = object()
 # — the MwebWatch.
 #
 # Work that could hold up a miner's conversation — job
-# broadcasts to every socket, block submissions to the node,
-# the MWEB deployment read — runs as background tasks, so
-# the answer to a share never waits for any of it.
+# broadcasts to every subscribed miner, block submissions to
+# the node, the MWEB deployment read — runs as background
+# tasks, so the answer to a share never waits for any of it.
 #
 # Used by:
 #   - families/bitcoin/runner.py — run() creates the single
@@ -222,13 +223,21 @@ class StratumServer(BasePoolServer):
     # broadcast_new_job
     ############################################################
     #
-    # Pushes the current job to every connected miner: first a
-    # mining.set_difficulty, then the mining.notify. Its
-    # clean_jobs flag tells miners whether to abandon their
-    # in-flight work — on for new work, off when create_job()
-    # only re-issues the same work with a fresh ntime.
-    # Clients that fail to receive are treated as disconnected
-    # and removed.
+    # Pushes the current job to every subscribed miner: first
+    # a mining.set_difficulty, then the mining.notify (see
+    # _send_job). Its clean_jobs flag tells miners whether to
+    # abandon their in-flight work — on for new work, off when
+    # create_job() only re-issues the same work with a fresh
+    # ntime. A connection that has not subscribed gets
+    # nothing: it has no extranonce1 to use the job with.
+    #
+    # Every miner is sent to at once. Sent one after another,
+    # a miner that stopped reading held the job back from
+    # every miner after it for as long as its connection
+    # lasted; now it only holds up its own delivery, which
+    # send_message() gives up after SEND_TIMEOUT. Clients that
+    # fail to receive are treated as disconnected and removed;
+    # the panel lists those the job reached.
     #
     # Used by:
     #   - families/bitcoin/server.py — create_job(), as a
@@ -239,34 +248,56 @@ class StratumServer(BasePoolServer):
 
     async def broadcast_new_job(self, clean_jobs: bool = True) -> None:
         job = self.job_manager.current_job
-        if not job or not self.connected_clients:
+        clients = self.subscribed_clients()
+        if not job or not clients:
             return
-
-        # Copy: clients may get removed while we iterate
-        clients_to_broadcast = list(self.connected_clients)
-        disconnected_clients = set()
 
         notification_params = [
             job["job_id"], job["prevhash"], job["coinb1"], job["coinb2"],
             job["merkle_branch"], job["version"], job["nbits"], job["ntime"], clean_jobs
         ]
 
-        # Send sequentially so per-client failures can be caught
-        for client in clients_to_broadcast:
-            try:
-                await client.send_notification("mining.set_difficulty", [self.pool_difficulty])
-                await client.send_notification("mining.notify", notification_params)
-            except Exception as e:
-                print(f"[BROADCAST] Failed to send to client: {e}")
-                disconnected_clients.add(client)
+        results = await asyncio.gather(
+            *(self._send_job(client, notification_params) for client in clients),
+            return_exceptions=True,
+        )
 
-        for client in disconnected_clients:
-            self.remove_client(client)
-        if len(disconnected_clients) > 0:
-            print(f"[BROADCAST] Removed {len(disconnected_clients)} disconnected clients")
+        reached = []
+        for client, result in zip(clients, results):
+            if isinstance(result, BaseException):
+                print(f"[BROADCAST] Failed to send to client: {result}")
+                self.remove_client(client)
+            else:
+                reached.append(client)
 
-        if self.connected_clients:
-            display.broadcast_panel(job["job_id"], self.connected_clients)
+        if len(reached) < len(clients):
+            print(f"[BROADCAST] Removed {len(clients) - len(reached)} disconnected clients")
+
+        if reached:
+            display.broadcast_panel(job["job_id"], reached)
+
+
+
+
+
+
+    ############################################################
+    # _send_job
+    ############################################################
+    #
+    # One miner's part of a broadcast: the pool difficulty,
+    # then the job itself — in that order, so the miner judges
+    # the job's shares against the difficulty it came with.
+    # A failed send is raised to the broadcast, which drops
+    # the miner.
+    #
+    # Used by:
+    #   - broadcast_new_job() (above)
+    ############################################################
+
+    async def _send_job(self, client, notification_params) -> None:
+        await client.send_notification("mining.set_difficulty", [self.pool_difficulty])
+        await client.send_notification("mining.notify", notification_params)
 
 
 
@@ -367,8 +398,9 @@ class StratumServer(BasePoolServer):
             job["network_target"] = self.network_target
             self.job_manager.store(job)
 
-            if self.connected_clients:
-                print(f"[BROADCAST] BROADCASTING NEW JOB to {len(self.connected_clients)} clients...")
+            recipients = self.subscribed_clients()
+            if recipients:
+                print(f"[BROADCAST] BROADCASTING NEW JOB to {len(recipients)} clients...")
                 # Same tip, fresh ntime only: clean_jobs=False so miners
                 # keep their in-flight work instead of restarting.
                 self._spawn(self.broadcast_new_job(clean_jobs=not same_work))

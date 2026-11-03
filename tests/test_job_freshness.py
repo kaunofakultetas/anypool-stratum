@@ -93,9 +93,10 @@ class FakeClient:
     # __init__
     ############################################################
     #
-    # Starts with no notifications recorded, carrying the
-    # connection attributes a broadcast prints for every
-    # client it reached.
+    # Starts with no notifications recorded, as a miner that
+    # has already subscribed — broadcasts skip any other
+    # connection — and carrying the connection attributes a
+    # broadcast prints for every client it reached.
     #
     # Used by:
     #   - test_refresh_broadcast_keeps_inflight_work and
@@ -104,6 +105,7 @@ class FakeClient:
 
     def __init__(self):
         self.notifications = []
+        self.subscribed = True
 
         # The connection attributes display.broadcast_panel reads
         self.client_ip = "203.0.113.1"

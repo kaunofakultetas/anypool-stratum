@@ -22,8 +22,10 @@
 #  Used by:
 #    - unittest discovery (run inside the stratum container)
 #    - tests/test_job_freshness.py, test_mweb.py,
-#      test_mweb_activation.py — import FakeNodeRPC and the
-#      helpers below
+#      test_mweb_activation.py, test_bitcoin_defects.py,
+#      test_connection.py, test_broadcast.py,
+#      test_runner.py — import FakeNodeRPC and the helpers
+#      below
 ############################################################
 
 
@@ -59,6 +61,9 @@ from tests import vectors
 #   - tests/test_mweb.py — stalled_node() and the MwebWatch
 #     test cases; SlowWallet subclasses it
 #   - tests/test_mweb_activation.py — stalled_server()
+#   - tests/test_bitcoin_defects.py —
+#     test_the_dropper_cuts_a_usable_job_on_a_regtest_chain
+#   - tests/test_runner.py — InstantNode subclasses it
 ############################################################
 
 class FakeNodeRPC:
@@ -80,6 +85,10 @@ class FakeNodeRPC:
     #   - tests/test_mweb.py — stalled_node(), the MwebWatch
     #     test cases, and SlowWallet.__init__() through super()
     #   - tests/test_mweb_activation.py — stalled_server()
+    #   - tests/test_bitcoin_defects.py —
+    #     test_the_dropper_cuts_a_usable_job_on_a_regtest_chain
+    #   - tests/test_runner.py — the TestLongpollLoop test
+    #     cases, building an InstantNode
     ############################################################
 
     def __init__(self):
@@ -114,6 +123,8 @@ class FakeNodeRPC:
     #     MwebWatch.observe(), MwebWatch.diagnose() and
     #     send_pegin() (families/bitcoin/mweb.py)
     #   - tests/test_mweb.py — SlowWallet.call() hands every
+    #     call on to it
+    #   - tests/test_runner.py — InstantNode.call() hands every
     #     call on to it
     ############################################################
 
@@ -191,6 +202,10 @@ class FakeNodeRPC:
 #   - every test case below
 #   - tests/test_job_freshness.py — make_freshness_server()
 #     and TestBlockBelowShareTarget
+#   - tests/test_connection.py — bitcoin_connection() and
+#     the kernel-timeout test case
+#   - tests/test_broadcast.py — the Bitcoin test cases
+#   - tests/test_runner.py — the TestLongpollLoop test cases
 ############################################################
 
 def make_server():
@@ -285,6 +300,8 @@ async def drain(server):
 #   - tests/test_job_freshness.py —
 #     test_new_tip_broadcast_cleans_jobs and
 #     TestBlockBelowShareTarget
+#   - tests/test_runner.py —
+#     test_an_answer_with_a_new_job_rearms_at_once
 ############################################################
 
 def moved_tip_template(new_tip_hash):

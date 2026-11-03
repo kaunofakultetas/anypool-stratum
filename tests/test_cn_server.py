@@ -14,6 +14,9 @@
 #
 #  Used by:
 #    - unittest discovery (run inside the stratum container)
+#    - tests/test_cryptonote_defects.py, test_connection.py,
+#      test_broadcast.py — import make_server() and the
+#      fakes below
 ############################################################
 
 
@@ -110,6 +113,9 @@ TINY_HASH = (1).to_bytes(32, "little")
 # Used by:
 #   - TestProcessShare.setUp and
 #     TestEffectiveDifficulty.setUp (below)
+#   - tests/test_cryptonote_defects.py — its test cases
+#   - tests/test_connection.py — cryptonote_connection()
+#   - tests/test_broadcast.py — the CryptoNote test cases
 ############################################################
 
 def make_server():

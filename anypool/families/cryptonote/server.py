@@ -268,35 +268,38 @@ class CnStratumServer(BasePoolServer):
     # broadcast_new_jobs
     ############################################################
     #
-    # Cuts one personalized job per connected miner and pushes
-    # it as a "job" notification. Clients that fail to receive
-    # are treated as disconnected and removed. The registry is
-    # filled on connect, not at login, so a connection that
-    # has not logged in yet is pushed a job too (and takes a
-    # slot in the job store).
+    # Cuts one personalized job per logged-in miner and pushes
+    # it as a "job" notification. A connection that has not
+    # logged in gets none, and no job is cut for it — every
+    # cut job takes a slot in the job store, and past
+    # MAX_STORED_JOBS (jobs.py) a slot taken by a scanner's
+    # socket was a miner's job pruned.
+    #
+    # Every miner is pushed to at once, as in the Bitcoin
+    # family's broadcast_new_job(): a miner that stopped
+    # reading holds up only its own job, which send_message()
+    # gives up after SEND_TIMEOUT. Clients that fail to
+    # receive are treated as disconnected and removed.
     #
     # Used by:
     #   - families/cryptonote/server.py — create_job()
     ############################################################
 
     async def broadcast_new_jobs(self) -> None:
-        if not self.connected_clients:
+        clients = self.subscribed_clients()
+        if not clients:
             return
 
-        clients = list(self.connected_clients)
-        disconnected = set()
+        results = await asyncio.gather(*(client.push_job() for client in clients),
+                                       return_exceptions=True)
+
         deliveries = []
-
-        for client in clients:
-            try:
-                await client.push_job()
+        for client, result in zip(clients, results):
+            if isinstance(result, BaseException):
+                print(f"[BROADCAST] Failed to send to client: {result}")
+                self.remove_client(client)
+            else:
                 deliveries.append((client, client.last_job))
-            except Exception as e:
-                print(f"[BROADCAST] Failed to send to client: {e}")
-                disconnected.add(client)
-
-        for client in disconnected:
-            self.remove_client(client)
 
         if deliveries:
             display.cn_broadcast_panel(deliveries)

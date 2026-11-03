@@ -87,6 +87,15 @@ async def job_refresh_loop(server: StratumServer):
 # just waits a poll interval and retries — the
 # job_refresh_loop keeps the pool alive regardless.
 #
+# So does an answer that cut no new job. The node holds a
+# longpoll only while its longpollid names the current tip;
+# when create_job() fails to cut the job for a new tip, the
+# current job keeps the old longpollid, which the node
+# answers at once — re-arming straight away would be a
+# tight loop of template requests for as long as the cut
+# keeps failing. An answer that did cut a new job re-arms
+# right away, on the new job's longpollid.
+#
 # Used by:
 #   - run() (below)
 ############################################################
@@ -114,7 +123,10 @@ async def longpoll_loop(server: StratumServer):
 
         # The node answered: the tip (probably) moved.
         # create_job() re-checks and dedupes false alarms.
-        await server.create_job()
+        job = await server.create_job()
+
+        if not job or job["template"].get("longpollid") == longpollid:
+            await asyncio.sleep(JOB_REFRESH_INTERVAL)
 
 
 

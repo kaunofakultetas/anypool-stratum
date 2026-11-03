@@ -212,6 +212,14 @@ for KNF block 1777).
 4. **Block submission** — a share that also meets the network target is
    assembled into a complete block (same header, witness coinbase, all
    template transactions, MWEB extension) and submitted via `submitblock`.
+5. **Connection hygiene** — the stratum port faces the internet, and most
+   of what connects to it is no miner (port scanners, HTTP probes). A
+   connection must subscribe (log in, on CryptoNote) within 60 seconds and
+   only then receives work; a line that is no JSON object closes it; a
+   socket the kernel gives up on is dropped at the first failed read; and
+   a miner that stops reading is dropped after 10 seconds instead of
+   holding up the job broadcast to everyone else. A subscribed miner that
+   is merely quiet stays connected.
 
 <br/>
 
