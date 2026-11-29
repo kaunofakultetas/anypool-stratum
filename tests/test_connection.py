@@ -49,6 +49,8 @@ from anypool.families.bitcoin.connection import StratumConnection
 from anypool.families.cryptonote.connection import CnConnection
 from anypool.stratum import base
 from tests.test_cn_server import make_server as make_cn_server
+from anypool.families.bitcoin.errors import ERROR_VERSION_ROLLING
+from tests import vectors
 from tests.test_server import make_server
 
 
@@ -882,6 +884,65 @@ class TestStalledPeer(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(ended, "closing waited on a peer that stopped reading")
         self.assertTrue(writer.aborted)
+
+
+
+
+
+
+
+
+
+############################################################
+# TestVersionRollingWithoutConfigure
+############################################################
+#
+# Which version bits a share may roll: the mask agreed in
+# mining.configure, or — for a miner that never asked — the
+# coin's whole BIP320 mask. Each case runs as the BTC pool
+# (KNF, the suite's coin, declines rolling) unless it says
+# otherwise.
+############################################################
+
+class TestVersionRollingWithoutConfigure(unittest.IsolatedAsyncioTestCase):
+
+    # The server and job are built as the suite's pool; only
+    # the conversation runs as the given coin. The share is
+    # never judged (process_share is a stub): what is under
+    # test is whether the version gate lets it through.
+    async def submit(self, bits, configure_mask=None, coin="BTC"):
+        with quiet():
+            server, job = make_server()
+        server.process_share = mock.AsyncMock(return_value=(True, None))
+        writer = FakeWriter()
+        connection = StratumConnection(asyncio.StreamReader(), writer, server)
+        with mock.patch("anypool.config.COIN", coin), quiet():
+            if configure_mask is not None:
+                await connection.process_message({"id": 1, "method": "mining.configure", "params": [
+                    ["version-rolling"], {"version-rolling.mask": configure_mask}]})
+            await connection.process_message({"id": 2, "method": "mining.submit", "params": [
+                "x", job["job_id"], vectors.EXTRANONCE2, vectors.SHARE_NTIME, vectors.SHARE_NONCE, bits]})
+        return server.process_share, writer.frames[-1]
+
+    async def test_a_miner_that_never_configured_may_roll_inside_bip320(self):
+        process_share, reply = await self.submit("017e4000")
+        process_share.assert_awaited_once()
+        self.assertIs(reply["result"], True)
+
+    async def test_bits_outside_bip320_are_still_refused(self):
+        process_share, reply = await self.submit("20000000")
+        process_share.assert_not_awaited()
+        self.assertEqual(reply["error"], ERROR_VERSION_ROLLING)
+
+    async def test_a_negotiated_mask_still_binds(self):
+        process_share, reply = await self.submit("017e4000", configure_mask="00ffe000")
+        process_share.assert_not_awaited()
+        self.assertEqual(reply["error"], ERROR_VERSION_ROLLING)
+
+    async def test_a_coin_without_rolling_refuses_any_bits(self):
+        process_share, reply = await self.submit("00002000", coin="KNF")
+        process_share.assert_not_awaited()
+        self.assertEqual(reply["error"], ERROR_VERSION_ROLLING)
 
 
 

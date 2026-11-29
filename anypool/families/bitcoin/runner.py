@@ -69,9 +69,10 @@ async def job_refresh_loop(server: StratumServer):
 # "longpollid"; sending it back in another getblocktemplate
 # call makes the node HOLD that request open and only answer
 # once the chain tip moves. The moment it answers we cut a
-# new job, so miners stop hashing stale work within
-# milliseconds of a new block instead of waiting for the
-# next 5-second poll.
+# new job — from the template in the answer itself, not a
+# second request for the same one — so miners stop hashing
+# stale work within milliseconds of a new block instead of
+# waiting for the next 5-second poll.
 #
 # IMPORTANT: the longpoll call runs without any timeout, on
 # purpose. Bitcoin Core-style nodes never notice a client
@@ -93,39 +94,56 @@ async def job_refresh_loop(server: StratumServer):
 # current job keeps the old longpollid, which the node
 # answers at once — re-arming straight away would be a
 # tight loop of template requests for as long as the cut
-# keeps failing. An answer that did cut a new job re-arms
-# right away, on the new job's longpollid.
+# keeps failing. An answer that did cut a job re-arms right
+# away, on the longpollid of the answer.
 #
 # Used by:
 #   - run() (below)
 ############################################################
 
 async def longpoll_loop(server: StratumServer):
+    longpollid = None
+
     while True:
 
-        job = server.job_manager.current_job
-        longpollid = job["template"].get("longpollid") if job else None
+        if longpollid is None:
+            job = server.job_manager.current_job
+            longpollid = job["template"].get("longpollid") if job else None
 
         if not longpollid:
             await asyncio.sleep(JOB_REFRESH_INTERVAL)
             continue
 
         try:
-            await server.rpc.call(
+            answer = await server.rpc.call(
                 "getblocktemplate",
                 coins.active().gbt_request(longpollid=longpollid),
                 timeout=None,
             )
         except Exception:
             # Node hiccup or dropped connection — just re-arm
+            longpollid = None
             await asyncio.sleep(JOB_REFRESH_INTERVAL)
             continue
 
-        # The node answered: the tip (probably) moved.
+        # The node answered with a complete template: the tip
+        # (probably) moved. Cut the job from that very template —
         # create_job() re-checks and dedupes false alarms.
-        job = await server.create_job()
+        template = answer if isinstance(answer, dict) else {}
+        job = await server.create_job(template)
 
-        if not job or job["template"].get("longpollid") == longpollid:
+        # Re-arm at once on the longpollid the node just answered
+        # with. It names the current tip and mempool, so the node
+        # holds it — also after an answer for mempool changes
+        # alone, whose job (the same work, kept) still carries the
+        # old id: re-arming on that one sat out a whole poll
+        # interval, deaf to new blocks. Only an answer that cut
+        # no job, or carries no new id, waits.
+        answered = template.get("longpollid")
+        if job and answered and answered != longpollid:
+            longpollid = answered
+        else:
+            longpollid = None
             await asyncio.sleep(JOB_REFRESH_INTERVAL)
 
 

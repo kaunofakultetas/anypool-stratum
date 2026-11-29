@@ -95,9 +95,11 @@ class StratumConnection(BaseStratumConnection):
         self.extra_nonce1 = server.next_extranonce1()
 
         # BIP310 version-rolling mask negotiated via
-        # mining.configure; 0 until (and unless) negotiated —
-        # meaning submitted version bits must be zero
+        # mining.configure (0 when the coin declines rolling).
+        # A miner that never asks rolls inside the coin's whole
+        # BIP320 mask instead — see allowed_version_mask()
         self.version_rolling_mask = 0
+        self.version_rolling_negotiated = False
 
 
 
@@ -259,6 +261,8 @@ class StratumConnection(BaseStratumConnection):
         result = {ext: False for ext in requested}
 
         coin_mask = coins.active().version_rolling_mask
+        if "version-rolling" in requested:
+            self.version_rolling_negotiated = True
         if "version-rolling" in requested and coin_mask != 0:
             try:
                 miner_mask = int(options.get("version-rolling.mask", "ffffffff"), 16)
@@ -297,6 +301,35 @@ class StratumConnection(BaseStratumConnection):
             await self.send_response(msg_id, True)
         else:
             await self.send_response(msg_id, False)
+
+
+
+
+
+
+    ############################################################
+    # allowed_version_mask
+    ############################################################
+    #
+    # The version bits a share on this connection may roll:
+    # the mask agreed in mining.configure when the miner asked
+    # for version rolling, else the coin's whole BIP320 mask.
+    # Miners and rental proxies that roll without asking exist
+    # (a Starminer BM1370 behind MiningRigRentals rolled inside
+    # 1fffe000 without ever sending mining.configure, and every
+    # one of its shares bounced). build_header() applies the
+    # coin's mask either way, so such a share hashes the header
+    # the miner hashed; bits outside BIP320 — or any bits on a
+    # coin that declines rolling — are still refused.
+    #
+    # Used by:
+    #   - handle_submit() (below)
+    ############################################################
+
+    def allowed_version_mask(self) -> int:
+        if self.version_rolling_negotiated:
+            return self.version_rolling_mask
+        return coins.active().version_rolling_mask
 
 
 
@@ -347,8 +380,8 @@ class StratumConnection(BaseStratumConnection):
         # stay inside the mask negotiated via mining.configure
         # (mask 0 when never negotiated -> only zero bits pass).
         version_bits = params[5] if len(params) == 6 else "00000000"
-        if not version_bits_allowed(version_bits, self.version_rolling_mask):
-            print(f"[SUBMIT] {self.client_ip} version bits {version_bits} outside negotiated mask {self.version_rolling_mask:08x}")
+        if not version_bits_allowed(version_bits, self.allowed_version_mask()):
+            print(f"[SUBMIT] {self.client_ip} version bits {version_bits} outside allowed mask {self.allowed_version_mask():08x}")
             await self.send_response(msg_id, False, ERROR_VERSION_ROLLING)
             return
 

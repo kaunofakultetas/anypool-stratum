@@ -16,6 +16,11 @@
 #    - an answer that yields a new job re-arms at once, on
 #      the new job's longpollid — the wait costs a real new
 #      tip nothing
+#    - the job is cut from the template in the answer, with
+#      no second request for it
+#    - an answer for mempool changes alone (same tip, job
+#      kept) re-arms at once too, on the answer's longpollid
+#    - job cuts never overlap: one template request at a time
 #
 #  Used by:
 #    - unittest discovery (run inside the stratum container)
@@ -161,7 +166,7 @@ class TestLongpollLoop(unittest.IsolatedAsyncioTestCase):
     # template it serves next is one create_job() refuses (no
     # previousblockhash), so no job is cut. Within a fraction
     # of a second the loop must have asked the node exactly
-    # twice — the longpoll and create_job()'s own request —
+    # once — the longpoll, whose answer create_job() cuts from —
     # and then be waiting out its poll interval.
     ############################################################
 
@@ -175,7 +180,7 @@ class TestLongpollLoop(unittest.IsolatedAsyncioTestCase):
         with quiet():
             await run_longpoll_for(server, seconds=0.3)
 
-        self.assertEqual(len(server.rpc.calls_to("getblocktemplate")), 2,
+        self.assertEqual(len(server.rpc.calls_to("getblocktemplate")), 1,
                          "the longpoll loop re-armed at once on a stale longpollid")
 
 
@@ -203,6 +208,150 @@ class TestLongpollLoop(unittest.IsolatedAsyncioTestCase):
             await run_longpoll_for(server, seconds=0.3)
 
         self.assertEqual(longpoll_ids(server.rpc)[:2], [STALE_LONGPOLLID, NEW_LONGPOLLID])
+
+
+
+
+
+
+
+
+    ############################################################
+    # test_the_job_is_cut_from_the_answer
+    ############################################################
+    #
+    # The node's answer to the longpoll IS the new tip's
+    # template: the job must be cut from it, without a second
+    # request that makes the node build and serialize the same
+    # template again while the miners wait.
+    ############################################################
+
+    async def test_the_job_is_cut_from_the_answer(self):
+        with quiet():
+            server, job = make_server()
+        job["template"] = dict(job["template"], longpollid=STALE_LONGPOLLID)
+        server.rpc = InstantNode()
+        server.rpc.template = dict(moved_tip_template("5c" * 32), longpollid=NEW_LONGPOLLID)
+
+        with quiet():
+            await run_longpoll_for(server, seconds=0.3)
+
+        plain_requests = [p for p in server.rpc.calls_to("getblocktemplate")
+                          if not (p and "longpollid" in p[0])]
+        self.assertEqual(plain_requests, [])
+        self.assertEqual(server.job_manager.current_job["template"]["previousblockhash"], "5c" * 32)
+        self.assertEqual(server.job_manager.current_job["template"]["longpollid"], NEW_LONGPOLLID)
+
+
+
+
+
+
+    ############################################################
+    # test_a_mempool_answer_rearms_at_once
+    ############################################################
+    #
+    # The node also answers when only its mempool changed: same
+    # tip, so the current job is kept — and it still carries
+    # the old longpollid. The loop must re-arm at once on the
+    # answer's id instead of sitting out a poll interval deaf
+    # to new blocks.
+    ############################################################
+
+    async def test_a_mempool_answer_rearms_at_once(self):
+        with quiet():
+            server, job = make_server()
+        job["template"] = dict(job["template"], longpollid=STALE_LONGPOLLID)
+        mempool_longpollid = vectors.TEMPLATE["previousblockhash"] + "9"
+        server.rpc = InstantNode()
+        server.rpc.template = dict(vectors.TEMPLATE, longpollid=mempool_longpollid)
+        server.network_target = vectors.NETWORK_TARGET      # same work: the job is kept
+
+        with quiet():
+            await run_longpoll_for(server, seconds=0.3)
+
+        self.assertIs(server.job_manager.current_job, job)
+        self.assertEqual(longpoll_ids(server.rpc)[:2], [STALE_LONGPOLLID, mempool_longpollid])
+
+
+
+
+
+
+
+
+############################################################
+# SlowNode
+############################################################
+#
+# A FakeNodeRPC whose template requests take a while, and
+# which counts how many are in flight at once.
+#
+# Used by:
+#   - TestJobCuts (below)
+############################################################
+
+class SlowNode(FakeNodeRPC):
+
+    def __init__(self):
+        super().__init__()
+        self.in_flight = 0
+        self.most_in_flight = 0
+
+    async def call(self, method, params=None, timeout=10.0, wallet=None):
+        if method != "getblocktemplate":
+            return await super().call(method, params, timeout, wallet)
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        try:
+            await asyncio.sleep(0.05)
+            return await super().call(method, params, timeout, wallet)
+        finally:
+            self.in_flight -= 1
+
+
+
+
+
+
+
+
+############################################################
+# TestJobCuts
+############################################################
+#
+# create_job() called from several places at once — the
+# refresh loop, the longpoll loop, a block submission.
+############################################################
+
+class TestJobCuts(unittest.IsolatedAsyncioTestCase):
+
+
+
+
+
+
+    ############################################################
+    # test_job_cuts_never_overlap
+    ############################################################
+    #
+    # Overlapping cuts made the node build and serialize the
+    # same template several times at once, and let a cut that
+    # fetched before a new tip store its job after the new
+    # tip's: one template request at a time.
+    ############################################################
+
+    async def test_job_cuts_never_overlap(self):
+        with quiet():
+            server, _ = make_server()
+        server.rpc = SlowNode()
+        server.rpc.template = moved_tip_template("5c" * 32)
+
+        with quiet():
+            await asyncio.gather(*(server.create_job() for _ in range(3)))
+
+        self.assertEqual(server.rpc.most_in_flight, 1)
+        self.assertEqual(len(server.rpc.calls_to("getblocktemplate")), 3)
 
 
 

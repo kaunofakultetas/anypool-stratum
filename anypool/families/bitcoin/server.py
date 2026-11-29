@@ -37,7 +37,7 @@
 
 
 import asyncio
-from typing import Dict
+from typing import Dict, Optional
 
 from anypool import coins, config, display
 from anypool.crypto.hashing import reverse_hex, reverse_hex_4b_chunks, sha256d
@@ -158,6 +158,12 @@ class StratumServer(BasePoolServer):
         # _start_block_submission(). A dict standing in for an
         # insertion-ordered set so it can be pruned oldest-first.
         self.submitted_parents = {}
+
+        # One job cut at a time (create_job): concurrent cuts made
+        # the node build and serialize the same template several
+        # times over, and a cut that fetched before a new tip could
+        # finish after it and store a job on the old tip
+        self.job_lock = asyncio.Lock()
 
         display.startup_banner(self.pool_difficulty)
 
@@ -318,9 +324,16 @@ class StratumServer(BasePoolServer):
     ############################################################
     #
     # The job pipeline, run at startup and then every few
-    # seconds by the refresh loop in runner.py:
+    # seconds by the refresh loop in runner.py, one cut at a
+    # time (job_lock):
     #
-    #   1. getblocktemplate from the node (_fetch_template).
+    #   1. getblocktemplate from the node (_fetch_template) —
+    #      unless the caller already holds a fresh template:
+    #      the longpoll loop passes the one the node answered
+    #      its longpoll with, sparing the node a second build
+    #      and serialization of the same template (with full
+    #      blocks, ~70 ms of the time before miners get the
+    #      new tip's work).
     #   2. If it describes the work we are already mining
     #      (same tip, MWEB data and target) and the current
     #      job is younger than JOB_NTIME_REFRESH_SECONDS, keep
@@ -346,13 +359,19 @@ class StratumServer(BasePoolServer):
     #   - _submit_block_task() below — cut the follow-up job
     ############################################################
 
-    async def create_job(self) -> Dict:
+    async def create_job(self, template: Optional[Dict] = None) -> Dict:
+        async with self.job_lock:
+            return await self._cut_job(template)
+
+    async def _cut_job(self, template: Optional[Dict]) -> Dict:
         try:
             # STEP 1: fetch a fresh block template (request per
-            # coin definition) — or nothing while the chain waits
-            # in front of its first MWEB block
+            # coin definition) unless one was handed in — or
+            # nothing while the chain waits in front of its first
+            # MWEB block
             # ===================================================
-            template = await self._fetch_template()
+            if template is None:
+                template = await self._fetch_template()
             if template is MWEB_STALL:
                 return None
             if not template or "previousblockhash" not in template:
