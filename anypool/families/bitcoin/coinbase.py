@@ -20,6 +20,16 @@
 #             witness reserved value. This goes into the
 #             actual block we submit to the node.
 #
+#  Where the node enforces BIP54, the consensus cleanup (BTC
+#  testnet5, from block 1), the coinbase must be timelocked
+#  to its block: nLockTime at height - 1 and an input
+#  sequence other than 0xffffffff, or the node rejects the
+#  block (bad-cb-locktime / bad-cb-sequence). The template
+#  says when, by listing the "consensuscleanup" rule (see
+#  bip54_active() below). Every other template keeps the
+#  final sequence and zero locktime, so those coinbases are
+#  byte for byte what they were before.
+#
 #  Used by:
 #    - families/bitcoin/jobs.py   — build_job() calls
 #      build_coinbase_parts()
@@ -37,6 +47,11 @@ from anypool import coins, config, display
 SOFTWARE_TAG = "anypool"
 
 EXTRANONCE2_SIZE = 8
+
+# The BIP54 (consensus cleanup) deployment as getblocktemplate
+# names it; listed with a "!" prefix because it changes the
+# coinbase the pool has to build
+BIP54_RULE = "consensuscleanup"
 
 
 
@@ -142,6 +157,31 @@ def op_return_output(data: bytes) -> str:
 
 
 ############################################################
+# bip54_active
+############################################################
+#
+# Whether the node enforces BIP54 on the block this template
+# is for: Bitcoin Core lists every active deployment in the
+# template's rules, BIP54 as "!consensuscleanup". Templates
+# without rules (old daemons) or without it (every chain but
+# BTC testnet5 today) answer False.
+#
+# Used by:
+#   - build_coinbase_parts() (below) — the coinbase timelock
+#   - tests/test_coinbase.py
+############################################################
+
+def bip54_active(template: Dict) -> bool:
+    return any(rule.lstrip("!") == BIP54_RULE for rule in template.get("rules") or [])
+
+
+
+
+
+
+
+
+############################################################
 # build_coinbase_parts
 ############################################################
 #
@@ -201,6 +241,16 @@ def build_coinbase_parts(template: Dict, job_nonce: Optional[str] = None) -> Dic
     prevout_index = "ffffffff"
     sequence = "ffffffff"
     locktime = "00000000"
+
+    # Under BIP54 the coinbase is timelocked to its block, as
+    # Bitcoin Core's own templates do it: nLockTime at the
+    # previous height, and a sequence one below final so that
+    # the locktime counts. height - 1 is always below the
+    # block's height, so the coinbase stays final.
+    timelocked = bip54_active(template)
+    if timelocked:
+        sequence = "feffffff"
+        locktime = struct.pack('<I', height - 1).hex()
 
 
     # STEP 3: the scriptSig — height push, the job nonce, room
@@ -291,6 +341,7 @@ def build_coinbase_parts(template: Dict, job_nonce: Optional[str] = None) -> Dic
         "Software tag:".ljust(25) +           str(tag),
         "Witness commitment hex:".ljust(25) + str(witness_commitment_hex),
         "Has witness:".ljust(25) +            str(has_witness),
+        "BIP54 timelock:".ljust(25) +         str(timelocked),
     ])
 
 

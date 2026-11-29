@@ -7,12 +7,15 @@
 #  mandatory "segwit" GBT rule: Bitcoin Core refuses
 #  getblocktemplate without it.
 #
-#  Three networks:
+#  Four networks:
 #    mainnet  — bech32 prefix bc
 #    testnet3 — bech32 prefix tb (the original testnet)
 #    testnet4 — bech32 prefix tb as well (the BIP94 testnet;
 #               same address prefixes as testnet3, only the
 #               chain and the node differ)
+#    testnet5 — bech32 prefix tb as well (the BIP95 testnet,
+#               which enforces the BIP54 consensus cleanup
+#               from block 1 — see the gbt_rules note below)
 #
 #  The difficulty-1 target is Bitcoin's classic bdiff
 #  reference (0x1d00ffff expanded). Note it is 2^16 times
@@ -37,11 +40,12 @@ BTC = CoinDefinition(
     algo="SHA256D",
     pow_hash=sha256d_pow_hash,
     difficulty_1_target=0x00000000FFFF0000000000000000000000000000000000000000000000000000,
-    gbt_rules=["segwit"],
+    gbt_rules=["segwit", "consensuscleanup"],
     address_scheme=Bech32P2WPKH({
         "mainnet": "bc",
         "testnet3": "tb",
         "testnet4": "tb",
+        "testnet5": "tb",
     }),
     has_mweb=False,
 

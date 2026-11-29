@@ -19,6 +19,10 @@
 #  every coinbase; the replayed blocks predate it, so the
 #  rest of the suite builds coinbases without one.
 #
+#  TestBip54Timelock covers the coinbase timelock BIP54
+#  demands (BTC testnet5), and that every template not
+#  listing the rule gets the coinbase it got before.
+#
 #  Used by:
 #    - unittest discovery (run inside the stratum container)
 ############################################################
@@ -29,7 +33,8 @@ import unittest
 from unittest import mock
 
 from anypool.families.bitcoin import coinbase
-from anypool.families.bitcoin.coinbase import bip34_height_push, build_coinbase_parts, op_return_output, to_varint
+from anypool.families.bitcoin.coinbase import (bip34_height_push, bip54_active, build_coinbase_parts,
+                                               op_return_output, to_varint)
 from anypool.families.bitcoin.connection import StratumConnection
 from anypool.families.bitcoin.shares import validate_share_params
 from tests import SHIPPED_EXTRANONCE2_SIZE, vectors
@@ -603,6 +608,152 @@ class TestJobNonce(unittest.TestCase):
         for nonce in ("a1b2c3", "a1b2c3d4e5"):
             with self.assertRaises(ValueError):
                 build_coinbase_parts(vectors.TEMPLATE, nonce)
+
+
+
+
+
+
+
+
+############################################################
+# coinbase_sequence_and_locktime
+############################################################
+#
+# The input sequence and the locktime of a whole coinbase
+# (either serialization), as integers. A coinbase has one
+# input and a scriptSig of at most 100 bytes, so both its
+# input count and its script length are a single byte.
+#
+# Used by:
+#   - TestBip54Timelock (below)
+############################################################
+
+def coinbase_sequence_and_locktime(transaction_hex):
+    data = bytes.fromhex(transaction_hex)
+
+    at = 4
+    if data[at:at + 2] == b"\x00\x01":
+        at += 2
+    at += 1 + 36
+    at += 1 + data[at]
+
+    sequence = int.from_bytes(data[at:at + 4], "little")
+    locktime = int.from_bytes(data[-4:], "little")
+    return sequence, locktime
+
+
+
+
+
+
+
+
+# The rules a BTC testnet5 node lists in its template (Bitcoin
+# Core PR #35861, 2026-11-29): BIP54 active as
+# "!consensuscleanup"
+TESTNET5_RULES = ["csv", "!segwit", "taproot", "!consensuscleanup"]
+
+# Rules of templates without BIP54: Bitcoin Core on mainnet,
+# testnet3 and testnet4, and a Litecoin-family node with MWEB
+OTHER_RULES = (
+    ["csv", "!segwit", "taproot"],
+    ["csv", "!segwit", "testdummy", "taproot", "mweb"],
+)
+
+
+
+
+
+
+
+
+############################################################
+# TestBip54Timelock
+############################################################
+#
+# The BIP54 coinbase timelock: nLockTime at height - 1 and a
+# non-final sequence where the template lists the rule, the
+# untouched coinbase everywhere else.
+############################################################
+
+class TestBip54Timelock(unittest.TestCase):
+
+
+
+
+
+
+    ############################################################
+    # test_the_rule_is_read_from_the_template
+    ############################################################
+    #
+    # With or without the "!" prefix; absent, empty or None
+    # rules (old daemons) mean no BIP54.
+    ############################################################
+
+    def test_the_rule_is_read_from_the_template(self):
+        self.assertTrue(bip54_active({"rules": TESTNET5_RULES}))
+        self.assertTrue(bip54_active({"rules": ["consensuscleanup"]}))
+
+        for rules in OTHER_RULES:
+            self.assertFalse(bip54_active({"rules": rules}))
+        self.assertFalse(bip54_active({"rules": []}))
+        self.assertFalse(bip54_active({"rules": None}))
+        self.assertFalse(bip54_active({}))
+
+
+
+
+
+
+    ############################################################
+    # test_the_coinbase_is_timelocked_to_its_block
+    ############################################################
+    #
+    # Under BIP54: sequence 0xfffffffe and nLockTime height - 1
+    # in both serializations; coinb1 and the outputs are the
+    # same as without it.
+    ############################################################
+
+    def test_the_coinbase_is_timelocked_to_its_block(self):
+        template = dict(vectors.TEMPLATE, rules=TESTNET5_RULES)
+        plain = build_coinbase_parts(vectors.TEMPLATE)
+        parts = build_coinbase_parts(template)
+
+        for variant in ("txid", "full"):
+            whole = whole_coinbase(parts, variant)
+
+            self.assertEqual(coinbase_sequence_and_locktime(whole), (0xfffffffe, template["height"] - 1))
+            self.assertEqual(parts[f"coinb1_{variant}"], plain[f"coinb1_{variant}"])
+            self.assertEqual(coinbase_outputs(whole), coinbase_outputs(whole_coinbase(plain, variant)))
+
+
+
+
+
+
+    ############################################################
+    # test_other_templates_keep_their_coinbase
+    ############################################################
+    #
+    # Without the rule, whatever else the template lists, the
+    # coinbase is block 1777's, byte for byte: final sequence,
+    # zero locktime.
+    ############################################################
+
+    def test_other_templates_keep_their_coinbase(self):
+        for rules in (None,) + OTHER_RULES:
+            template = dict(vectors.TEMPLATE)
+            if rules is not None:
+                template["rules"] = rules
+
+            parts = build_coinbase_parts(template)
+
+            self.assertEqual(parts["coinb1_txid"], vectors.COINB1)
+            self.assertEqual(parts["coinb2_txid"], vectors.COINB2)
+            self.assertEqual(parts["coinb1_full"], vectors.COINB1_FULL)
+            self.assertEqual(coinbase_sequence_and_locktime(whole_coinbase(parts, "txid")), (0xffffffff, 0))
 
 
 

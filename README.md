@@ -18,7 +18,7 @@ A Stratum protocol to Full Node RPC adapter for mining Bitcoin-family coins (SHA
 
 | Coin | Networks | Algorithm | Addresses | Notes |
 |------|----------|-----------|-----------|-------|
-| `BTC` (Bitcoin) | mainnet, testnet3, testnet4 | SHA256d | bech32 (native segwit) | SegWit, BIP310 version rolling (AsicBoost), validated on testnet3/testnet4 2026-07-14 |
+| `BTC` (Bitcoin) | mainnet, testnet3, testnet4, testnet5 | SHA256d | bech32 (native segwit) | SegWit, BIP310 version rolling (AsicBoost), validated on testnet3/testnet4 2026-07-14 |
 | `LTC` (Litecoin) | mainnet, testnet | Scrypt | bech32 (native segwit) | SegWit + MWEB |
 | `KNF` (KnfCoin)  | mainnet, testnet | Scrypt | bech32 (native segwit) | SegWit + MWEB |
 | `DOGE` (Dogecoin) | mainnet, testnet | Scrypt | base58 (legacy P2PKH) | solo mining (no AuxPoW), validated on testnet 2026-07-14 |
@@ -95,7 +95,7 @@ Follow steps below to quickly start the stratum server with LTC testnet node and
 | Variable | Description | Default | Required |
 |----------|-------------|---------|----------|
 | `COIN` | Coin to mine (`BTC`, `LTC`, `DOGE`, `KNF`) | LTC | ❌ |
-| `COIN_NETWORK` | Network (`mainnet`, `testnet`; for BTC: `mainnet`, `testnet3`, `testnet4`) | testnet | ❌ |
+| `COIN_NETWORK` | Network (`mainnet`, `testnet`; for BTC: `mainnet`, `testnet3`, `testnet4`, `testnet5`) | testnet | ❌ |
 | `RPC_HOST` | Full Node RPC host | 127.0.0.1 | ❌ |
 | `RPC_PORT` | Full Node RPC port | 19332 | ❌ |
 | `RPC_USER` | RPC username | admin | ❌ |
