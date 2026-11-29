@@ -17,6 +17,10 @@
 #    - once the ntime is that old, the same-tip template must
 #      cut a REFRESHED job: new job id, fresh ntime, same
 #      prevhash/height
+#    - the same once the job has been current that long,
+#      even when the node's curtime stands still — and the
+#      refreshed job must still give every share a header of
+#      its own (its coinbase carries a fresh job nonce)
 #    - the refresh is broadcast with clean_jobs off, so
 #      miners keep their in-flight work; a moved-tip job is
 #      still broadcast with clean_jobs on
@@ -34,6 +38,7 @@
 import unittest
 
 from anypool.families.bitcoin.server import JOB_NTIME_REFRESH_SECONDS
+from anypool.families.bitcoin.shares import build_header
 from tests import vectors
 from tests.test_server import drain, make_server, moved_tip_template, submit_share
 
@@ -252,6 +257,72 @@ class TestJobNtimeRefresh(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(refreshed["prevhash"], job["prevhash"])
         self.assertEqual(refreshed["height"], job["height"])
         self.assertIs(server.job_manager.current_job, refreshed)
+
+
+
+
+
+
+    ############################################################
+    # test_pinned_curtime_still_cuts_refreshed_job
+    ############################################################
+    #
+    # Same tip, and the node's curtime has not moved past the
+    # job's ntime — testnet3, whose median time past runs ahead
+    # of the clock, pins curtime to mintime until the next
+    # block — but the job has been current for a refresh
+    # interval: a REFRESHED job must still be cut, under a new
+    # job id, with the only ntime the node allows. Without it
+    # the miners saw no mining.notify for minutes and dropped
+    # the pool.
+    ############################################################
+
+    async def test_pinned_curtime_still_cuts_refreshed_job(self):
+        server, job = make_freshness_server()
+        server.rpc.template = same_tip_template(0)
+        server.job_manager.current_job_since -= JOB_NTIME_REFRESH_SECONDS
+
+        refreshed = await server.create_job()
+
+        self.assertIsNotNone(refreshed)
+        self.assertNotEqual(refreshed["job_id"], job["job_id"])
+        self.assertEqual(refreshed["ntime"], job["ntime"])
+        self.assertEqual(refreshed["prevhash"], job["prevhash"])
+        self.assertIs(server.job_manager.current_job, refreshed)
+
+
+
+
+
+
+    ############################################################
+    # test_refreshed_jobs_never_repeat_a_header
+    ############################################################
+    #
+    # Two refreshes of an unchanged template with a pinned
+    # curtime: everything a miner hashes is the same but the
+    # coinbase, and the coinbase must differ — a miner that
+    # restarts its extranonce2 counter on every job otherwise
+    # hashes the same headers again and resubmits the same
+    # shares (seen live: a third of the shares behind the
+    # Braiins proxies were repeats).
+    ############################################################
+
+    async def test_refreshed_jobs_never_repeat_a_header(self):
+        server, _ = make_freshness_server()
+        server.rpc.template = same_tip_template(0)
+        share = (vectors.EXTRANONCE1, vectors.EXTRANONCE2, vectors.SHARE_NTIME, vectors.SHARE_NONCE)
+
+        refreshed = []
+        for _ in range(2):
+            server.job_manager.current_job_since -= JOB_NTIME_REFRESH_SECONDS
+            refreshed.append(await server.create_job())
+
+        first, second = refreshed
+        self.assertEqual(first["ntime"], second["ntime"])
+        self.assertEqual(first["merkle_branch"], second["merkle_branch"])
+        self.assertNotEqual(first["coinb1"], second["coinb1"])
+        self.assertNotEqual(build_header(first, *share)[0], build_header(second, *share)[0])
 
 
 

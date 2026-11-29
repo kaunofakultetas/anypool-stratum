@@ -207,13 +207,16 @@ class TestFirstMwebBlockStall(unittest.IsolatedAsyncioTestCase):
     #
     # The share that solved the real first MWEB block becomes,
     # in the background, exactly the block the node accepted —
-    # peg-in, HogEx and MWEB section included.
+    # peg-in, HogEx and MWEB section included. That block was
+    # mined before coinbases carried a job nonce, so the job is
+    # cut without one.
     ############################################################
 
     async def test_first_mweb_share_submits_the_accepted_block(self):
         server, node = stalled_server()
 
-        with pegin_settings(), contextlib.redirect_stdout(io.StringIO()):
+        with pegin_settings(), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(server.job_manager, "next_job_nonce", return_value=None):
             job = await server.create_job()
             accepted, error = await server.process_share(
                 "tester.worker1", job["job_id"], FIRST_SHARE["extranonce1"],

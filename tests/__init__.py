@@ -48,3 +48,10 @@ os.environ["POLL_DIFF_DROPPER"] = "false"
 from anypool.families.bitcoin import coinbase  # noqa: E402
 
 coinbase.SOFTWARE_TAG = None
+
+# Pinned to 4 bytes: every replayed block was mined while the
+# pool handed out a 4-byte extranonce2, and its coinbase —
+# scriptSig length included — only rebuilds under that size.
+# TestExtranonce2Size (test_coinbase.py) covers the shipped size.
+SHIPPED_EXTRANONCE2_SIZE = coinbase.EXTRANONCE2_SIZE
+coinbase.EXTRANONCE2_SIZE = 4

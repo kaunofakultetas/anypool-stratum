@@ -63,12 +63,21 @@ from anypool.families.bitcoin.errors import (
 # history than any live share can still reference.
 MAX_SUBMITTED_PARENTS = 50
 
-# Re-issue the current job with a fresh ntime once it is this
-# old, even when the chain tip has not moved. Miners and rental
-# proxies judge a pool by the freshness of its work: a job whose
-# ntime drifts minutes into the past reads as a dead pool and
-# ASICs refuse to hash it. On a quiet chain (no blocks for
-# hours) the tip alone would never trigger a new job.
+# Re-issue the current job once it is this old, even when the
+# chain tip has not moved. Miners and rental proxies judge a
+# pool by the freshness of its work: a job whose ntime drifts
+# minutes into the past reads as a dead pool and ASICs refuse
+# to hash it, and a pool that sends no new mining.notify for
+# two minutes is dropped (MiningRigRentals fails the rig over
+# to its backup pool). On a quiet chain (no blocks for hours)
+# the tip alone would never trigger a new job.
+#
+# The age is the larger of two clocks: the node's curtime past
+# the job's ntime, and the time the job has been current here.
+# The second is what keeps a testnet3 pool alive — its median
+# time past runs ahead of the clock, getblocktemplate pins
+# curtime to mintime, and curtime minus ntime stays 0 until
+# the next block.
 JOB_NTIME_REFRESH_SECONDS = 30
 
 # What _fetch_template() hands back while the chain waits in
@@ -314,17 +323,16 @@ class StratumServer(BasePoolServer):
     #   1. getblocktemplate from the node (_fetch_template).
     #   2. If it describes the work we are already mining
     #      (same tip, MWEB data and target) and the current
-    #      job's ntime is still fresh, keep the current job —
-    #      miners hate pointless restarts.
+    #      job is younger than JOB_NTIME_REFRESH_SECONDS, keep
+    #      it — miners hate pointless restarts.
     #   3. Otherwise refresh the difficulty/target state
     #      (optionally dropping pool difficulty to network
     #      difficulty, see POLL_DIFF_DROPPER); when the work
     #      changed, the MWEB watch reads the deployment state
     #      in the background.
     #   4. Build, store and broadcast the new job. The same
-    #      work under a stale ntime (JOB_NTIME_REFRESH_SECONDS)
-    #      goes out without clean_jobs, so miners keep their
-    #      in-flight work.
+    #      work re-issued because it grew old goes out without
+    #      clean_jobs, so miners keep their in-flight work.
     #
     # Returns the current job, or None when the node call or
     # job construction failed (the refresh loop just retries)
@@ -353,14 +361,20 @@ class StratumServer(BasePoolServer):
 
 
             # STEP 2: nothing changed? Keep the job miners are working on
-            # — but only while its ntime is still fresh. A stagnant tip
-            # must not freeze the job forever: miners treat old-ntime
-            # work as a dead pool (see JOB_NTIME_REFRESH_SECONDS).
+            # — but only while it is still young. A stagnant tip must
+            # not freeze the job forever: miners treat old work as a
+            # dead pool. The age is the larger of the node's view (its
+            # curtime past the job's ntime) and ours (how long the job
+            # has been current) — on testnet3 the node's curtime can
+            # stand still for as long as a block takes
+            # (see JOB_NTIME_REFRESH_SECONDS).
             # ===========================================================
             same_work = self.job_manager.is_same_work(template, self.network_target)
             if same_work:
                 job_ntime = int(self.job_manager.current_job["ntime"], 16)
-                if template["curtime"] - job_ntime < JOB_NTIME_REFRESH_SECONDS:
+                job_age = max(template["curtime"] - job_ntime,
+                              self.job_manager.current_job_age())
+                if job_age < JOB_NTIME_REFRESH_SECONDS:
                     return self.job_manager.current_job
 
 
@@ -391,7 +405,7 @@ class StratumServer(BasePoolServer):
             # the share arrives (testnet's 20-minute rule flips the
             # difficulty constantly, see POLL_DIFF_DROPPER).
             # =========================================================
-            job = build_job(template, self.job_manager.next_job_id())
+            job = build_job(template, self.job_manager.next_job_id(), self.job_manager.next_job_nonce())
             job["pool_difficulty"] = self.pool_difficulty
             job["pool_target"] = self.pool_target
             job["network_difficulty"] = self.network_difficulty
@@ -406,7 +420,7 @@ class StratumServer(BasePoolServer):
                 self._spawn(self.broadcast_new_job(clean_jobs=not same_work))
 
             if same_work:
-                print(f"[REFRESH] Job {job['job_id']} re-issued with fresh ntime {job['ntime']} (same tip, height {job['height']})")
+                print(f"[REFRESH] Job {job['job_id']} re-issued with ntime {job['ntime']} (same tip, height {job['height']})")
             else:
                 display.job_created_panel(job, self.pool_difficulty, self.network_difficulty,
                                           self.pool_target, self.network_target)
@@ -422,7 +436,9 @@ class StratumServer(BasePoolServer):
             return job
 
         except Exception as e:
-            print(f"[ERROR] Failed to create job: {e}")
+            # The type too: a node call that timed out raises a
+            # TimeoutError whose message is empty
+            print(f"[ERROR] Failed to create job: {type(e).__name__}: {e}")
             return None
 
 

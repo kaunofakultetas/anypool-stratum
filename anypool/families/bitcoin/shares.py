@@ -41,6 +41,7 @@ from typing import Dict, List, Tuple
 from anypool import coins, display
 from anypool.crypto.hashing import reverse_hex, reverse_hex_4b_chunks, sha256d
 from anypool.crypto.merkle import calculate_merkle_root_from_branch
+from anypool.families.bitcoin import coinbase
 
 
 # How far a miner may roll ntime away from the job's ntime.
@@ -63,7 +64,9 @@ NTIME_BACKWARD_SLACK = 600
 # Sanity check of a raw mining.submit parameter list before
 # anything is done with it: 5 entries (or 6 when the miner
 # appends BIP310 version-rolling bits), and every miner-chosen
-# value must be a valid 4-byte hex string. Whether the version
+# value must be a valid hex string of its exact size: 4 bytes,
+# extranonce2 the coinbase.EXTRANONCE2_SIZE the pool handed
+# out in mining.subscribe. Whether the version
 # bits are ALLOWED (inside the negotiated mask) is a separate,
 # per-connection question — see version_bits_allowed().
 #
@@ -97,8 +100,9 @@ def validate_share_params(params: List) -> bool:
         int(ntime, 16)
         int(nonce, 16)
 
-        # Must all be exactly 4 bytes (8 hex chars)
-        if len(extra_nonce2) != 8:
+        # extranonce2 exactly the size handed out, the rest
+        # exactly 4 bytes (8 hex chars)
+        if len(extra_nonce2) != 2 * coinbase.EXTRANONCE2_SIZE:
             return False
         if len(ntime) != 8:
             return False

@@ -35,6 +35,7 @@
 import random
 
 from anypool import coins
+from anypool.families.bitcoin import coinbase
 from anypool.families.bitcoin.shares import validate_share_params, version_bits_allowed
 from anypool.families.bitcoin.errors import ERROR_OTHER, ERROR_UNAUTHORIZED, ERROR_VERSION_ROLLING
 from anypool.stratum.base import BaseStratumConnection
@@ -166,7 +167,8 @@ class StratumConnection(BaseStratumConnection):
     #
     # The stratum handshake. Replies with the subscription
     # ids, this connection's extranonce1 and the extranonce2
-    # size (4 bytes), then immediately pushes the current
+    # size (coinbase.EXTRANONCE2_SIZE — rental proxies need
+    # 7 bytes or more), then immediately pushes the current
     # difficulty and job — cutting the first job itself when
     # none exists yet — so the miner can start hashing
     # without waiting for the next broadcast.
@@ -187,12 +189,10 @@ class StratumConnection(BaseStratumConnection):
         print(f"[SUBSCRIBE] {self.client_ip} - {self.miner_software} subscribing")
 
         self.subscription_id = f"{random.randint(0, 0xffffffff):08x}"
-        extra_nonce2_size = 4
-
         response = [
             [["mining.set_difficulty", self.subscription_id], ["mining.notify", self.subscription_id]],
             self.extra_nonce1,
-            extra_nonce2_size
+            coinbase.EXTRANONCE2_SIZE
         ]
 
         # Subscribed before the reply goes out: send_response()

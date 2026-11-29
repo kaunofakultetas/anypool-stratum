@@ -29,12 +29,14 @@
 
 
 import struct
-from typing import Dict
+from typing import Dict, Optional
 
 from anypool import coins, config, display
 
 
 SOFTWARE_TAG = "anypool"
+
+EXTRANONCE2_SIZE = 8
 
 
 
@@ -152,10 +154,21 @@ def op_return_output(data: bytes) -> str:
 #
 #   version | [segwit marker+flag] | input count
 #   | null prevout | scriptSig len
-#   | BIP34 height push  <-- coinb1 ends here
-#   | extranonce1+2 (8 bytes, inserted by stratum)
+#   | BIP34 height push
+#   | job nonce (4 bytes, when given)  <-- coinb1 ends here
+#   | extranonce1 (4 bytes) + extranonce2 (EXTRANONCE2_SIZE),
+#     inserted by stratum
 #   | coinbase message   <-- coinb2 starts here
 #   | sequence | outputs | [witness stack] | locktime
+#
+# The job nonce makes every job's coinbase — and so its merkle
+# root — unique. Without it a job re-issued on an unchanged
+# template (same tip, same transactions, and on testnet3 the
+# same pinned ntime) is byte for byte the old one under a new
+# id, and a miner that restarts its extranonce2 counter on
+# every job hashes the very same headers again, finding the
+# same shares: wasted work. Left out (None) the layout is the
+# one the replayed test blocks were mined with.
 #
 # Outputs: the full block reward to REWARD_ADDR (P2WPKH or
 # legacy P2PKH — the coin's address scheme decides), the
@@ -166,7 +179,7 @@ def op_return_output(data: bytes) -> str:
 #   - families/bitcoin/jobs.py — build_job()
 ############################################################
 
-def build_coinbase_parts(template: Dict) -> Dict[str, str]:
+def build_coinbase_parts(template: Dict, job_nonce: Optional[str] = None) -> Dict[str, str]:
     # STEP 1: the inputs — height, reward, the pool's message,
     # the anypool tag and whether the block is segwit (the
     # template then carries a witness commitment)
@@ -190,11 +203,15 @@ def build_coinbase_parts(template: Dict) -> Dict[str, str]:
     locktime = "00000000"
 
 
-    # STEP 3: the scriptSig — height push, room for extranonce1
-    # and extranonce2 (4 bytes each), then the message
+    # STEP 3: the scriptSig — height push, the job nonce, room
+    # for extranonce1 (4 bytes) and extranonce2
+    # (EXTRANONCE2_SIZE), then the message
     # =========================================================
     height_push = bip34_height_push(height)
-    scriptsig_len = len(height_push) + 4 + 4 + len(message_bytes)
+    if job_nonce is not None and len(bytes.fromhex(job_nonce)) != 4:
+        raise ValueError(f"job nonce must be 4 bytes, got '{job_nonce}'")
+    script_head = height_push.hex() + (job_nonce or "")
+    scriptsig_len = len(script_head) // 2 + 4 + EXTRANONCE2_SIZE + len(message_bytes)
     scriptsig_len_vi = to_varint(scriptsig_len)
 
 
@@ -236,7 +253,7 @@ def build_coinbase_parts(template: Dict) -> Dict[str, str]:
     # — this is what miners hash and what goes into the merkle
     # tree.
     # ========================================================
-    coinb1_txid = version_le + input_count + prevout_hash + prevout_index + scriptsig_len_vi + height_push.hex()
+    coinb1_txid = version_le + input_count + prevout_hash + prevout_index + scriptsig_len_vi + script_head
     coinb2_txid = (
         message_bytes.hex() +
         sequence +
@@ -252,7 +269,7 @@ def build_coinbase_parts(template: Dict) -> Dict[str, str]:
     # submission.
     # ========================================================
     if has_witness:
-        coinb1_full = version_le + "00" + "01" + input_count + prevout_hash + prevout_index + scriptsig_len_vi + height_push.hex()
+        coinb1_full = version_le + "00" + "01" + input_count + prevout_hash + prevout_index + scriptsig_len_vi + script_head
         coinb2_full = (
             message_bytes.hex() +
             sequence +
@@ -268,6 +285,7 @@ def build_coinbase_parts(template: Dict) -> Dict[str, str]:
 
     display.debug_box("Coinbase components", [
         "Height:".ljust(25) +                 str(height),
+        "Job nonce:".ljust(25) +              str(job_nonce),
         "Coinbase value:".ljust(25) +         str(coinbase_value),
         "Message bytes:".ljust(25) +          str(message_bytes),
         "Software tag:".ljust(25) +           str(tag),

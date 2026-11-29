@@ -44,11 +44,13 @@
 ############################################################
 
 
+import time
 from typing import Dict, Optional
 
 from anypool import display
 from anypool.crypto.hashing import reverse_hex, reverse_hex_4b_chunks, sha256d
 from anypool.crypto.merkle import calculate_merkle_branch
+from anypool.families.bitcoin import coinbase
 from anypool.families.bitcoin.coinbase import build_coinbase_parts
 
 
@@ -100,7 +102,10 @@ def stratum_prevhash(prevhash_be: str) -> str:
 #
 #   1. Convert prevhash/version/nbits/ntime into the formats
 #      miners expect on the wire.
-#   2. Build the coinbase halves (see coinbase.py).
+#   2. Build the coinbase halves (see coinbase.py), carrying
+#      job_nonce when given — the pool always gives one
+#      (JobManager.next_job_nonce) so no two jobs share a
+#      merkle root.
 #   3. Compute the merkle branch that proves the coinbase.
 #      A placeholder extranonce is used here — the branch is
 #      composed of the OTHER transactions' hashes, so it is
@@ -110,7 +115,7 @@ def stratum_prevhash(prevhash_be: str) -> str:
 #   - families/bitcoin/server.py — create_job()
 ############################################################
 
-def build_job(template: Dict, job_id: str) -> Dict:
+def build_job(template: Dict, job_id: str, job_nonce: Optional[str] = None) -> Dict:
     # STEP 1: field conversions for the stratum wire format
     # =====================================================
     prevhash_final = stratum_prevhash(template["previousblockhash"])
@@ -136,9 +141,10 @@ def build_job(template: Dict, job_id: str) -> Dict:
     # extranonce only fills the coinbase for hashing position 0
     # — the resulting BRANCH does not depend on it.
     # =========================================================
-    coinbase_parts = build_coinbase_parts(template)
+    coinbase_parts = build_coinbase_parts(template, job_nonce)
     placeholder_extranonce1 = "00000000"
-    placeholder_coinbase_hex = coinbase_parts["coinb1_txid"] + placeholder_extranonce1 + ("00" * 4) + coinbase_parts["coinb2_txid"]
+    placeholder_extranonce2 = "00" * coinbase.EXTRANONCE2_SIZE
+    placeholder_coinbase_hex = coinbase_parts["coinb1_txid"] + placeholder_extranonce1 + placeholder_extranonce2 + coinbase_parts["coinb2_txid"]
     coinbase_txid_le = sha256d(bytes.fromhex(placeholder_coinbase_hex)).hex()
 
     all_txids_le = [coinbase_txid_le] + template_txids_le
@@ -227,6 +233,15 @@ class JobManager:
         self.current_job: Optional[Dict] = None
         self.job_seq = 0
 
+        # time.monotonic() when the current job was stored — the
+        # wall-clock age current_job_age() reports
+        self.current_job_since: Optional[float] = None
+
+        # The last job nonce handed out (next_job_nonce); seeded
+        # from the clock so a restarted pool does not hand out
+        # the nonces of the run before it
+        self.job_nonce = int(time.time())
+
 
 
 
@@ -253,6 +268,29 @@ class JobManager:
 
 
     ############################################################
+    # next_job_nonce
+    ############################################################
+    #
+    # Hands out the next job nonce for the coinbase (see
+    # coinbase.py): 4 bytes as 8 hex chars, one up from the
+    # last. Job ids restart at 1 with every pool start, so the
+    # nonce counts on from the clock instead — no job of this
+    # run repeats the coinbase of a job of the run before.
+    #
+    # Used by:
+    #   - families/bitcoin/server.py — create_job()
+    ############################################################
+
+    def next_job_nonce(self) -> str:
+        self.job_nonce = (self.job_nonce + 1) & 0xffffffff
+        return f"{self.job_nonce:08x}"
+
+
+
+
+
+
+    ############################################################
     # is_same_work
     ############################################################
     #
@@ -260,9 +298,9 @@ class JobManager:
     # we are already mining: same chain tip, same MWEB data,
     # same network target. The caller then keeps the current
     # job — miners would needlessly restart on identical work
-    # — until its ntime grows stale; create_job() re-issues
-    # the same work with a fresh ntime then, without asking
-    # miners to drop what they are hashing.
+    # — until it grows stale; create_job() re-issues the same
+    # work under a new job id then, without asking miners to
+    # drop what they are hashing.
     #
     # Used by:
     #   - families/bitcoin/server.py — create_job()
@@ -291,7 +329,7 @@ class JobManager:
     # oldest entries beyond MAX_STORED_JOBS. Old jobs are kept
     # at all so that a share submitted moments after a new job
     # broadcast can still be validated against what the miner
-    # actually hashed.
+    # actually hashed. Starts the clock current_job_age() reads.
     #
     # Used by:
     #   - families/bitcoin/server.py — create_job()
@@ -300,10 +338,34 @@ class JobManager:
     def store(self, job: Dict) -> None:
         self.jobs[job["job_id"]] = job
         self.current_job = job
+        self.current_job_since = time.monotonic()
 
         while len(self.jobs) > MAX_STORED_JOBS:
             oldest_id = next(iter(self.jobs))
             del self.jobs[oldest_id]
+
+
+
+
+
+
+    ############################################################
+    # current_job_age
+    ############################################################
+    #
+    # Seconds since the current job was stored, by the local
+    # monotonic clock. Unlike the job's ntime it keeps growing
+    # when the node's curtime stands still — on testnet3 the
+    # median time past can run an hour ahead of the clock, and
+    # getblocktemplate then pins curtime to mintime until the
+    # next block.
+    #
+    # Used by:
+    #   - families/bitcoin/server.py — create_job()
+    ############################################################
+
+    def current_job_age(self) -> float:
+        return time.monotonic() - self.current_job_since
 
 
 

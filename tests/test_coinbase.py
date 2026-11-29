@@ -11,17 +11,30 @@
 #  TestSoftwareTag covers the anypool OP_RETURN tag, which is
 #  off for the rest of the suite (tests/__init__.py).
 #
+#  TestExtranonce2Size covers the extranonce2 size the pool
+#  ships with, pinned to the replayed blocks' 4 bytes for the
+#  rest of the suite (tests/__init__.py).
+#
+#  TestJobNonce covers the per-job nonce the pool puts in
+#  every coinbase; the replayed blocks predate it, so the
+#  rest of the suite builds coinbases without one.
+#
 #  Used by:
 #    - unittest discovery (run inside the stratum container)
 ############################################################
 
 
+import asyncio
 import unittest
 from unittest import mock
 
 from anypool.families.bitcoin import coinbase
 from anypool.families.bitcoin.coinbase import bip34_height_push, build_coinbase_parts, op_return_output, to_varint
-from tests import vectors
+from anypool.families.bitcoin.connection import StratumConnection
+from anypool.families.bitcoin.shares import validate_share_params
+from tests import SHIPPED_EXTRANONCE2_SIZE, vectors
+from tests.test_connection import FakeWriter
+from tests.test_server import make_server
 
 
 RELEASE = "20261103"
@@ -387,6 +400,209 @@ class TestSoftwareTag(unittest.TestCase):
         self.assertEqual(op_return_output(b"x" * 75)[16:22], "4d6a4b")
         with self.assertRaises(ValueError):
             op_return_output(b"x" * 76)
+
+
+
+
+
+
+
+
+############################################################
+# TestExtranonce2Size
+############################################################
+#
+# The extranonce2 size the pool ships with, switched on for
+# each case: big enough for the rental proxies, and the same
+# size in what mining.subscribe announces, the room the
+# coinbase leaves and what mining.submit must carry.
+############################################################
+
+class TestExtranonce2Size(unittest.IsolatedAsyncioTestCase):
+
+
+
+
+
+
+    ############################################################
+    # setUp
+    ############################################################
+    #
+    # The shipped size on, in place of the suite's 4 bytes.
+    ############################################################
+
+    def setUp(self):
+        patch = mock.patch.object(coinbase, "EXTRANONCE2_SIZE", SHIPPED_EXTRANONCE2_SIZE)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+
+
+
+
+
+    ############################################################
+    # test_the_size_suits_rental_proxies
+    ############################################################
+    #
+    # Braiins Hashpower refuses a pool with fewer than 7 bytes;
+    # a cgminer-based ASIC takes at most 8.
+    ############################################################
+
+    def test_the_size_suits_rental_proxies(self):
+        self.assertGreaterEqual(SHIPPED_EXTRANONCE2_SIZE, 7)
+        self.assertLessEqual(SHIPPED_EXTRANONCE2_SIZE, 8)
+
+
+
+
+
+
+    ############################################################
+    # test_subscribe_announces_the_size
+    ############################################################
+    #
+    # The third entry of the mining.subscribe result.
+    ############################################################
+
+    async def test_subscribe_announces_the_size(self):
+        server, _ = make_server()
+        writer = FakeWriter()
+        connection = StratumConnection(asyncio.StreamReader(), writer, server)
+
+        await connection.process_message({"id": 1, "method": "mining.subscribe", "params": ["test-miner/1.0"]})
+
+        self.assertEqual(writer.frames[0]["id"], 1)
+        self.assertEqual(writer.frames[0]["result"][2], SHIPPED_EXTRANONCE2_SIZE)
+
+
+
+
+
+
+    ############################################################
+    # test_the_coinbase_leaves_room_for_the_size
+    ############################################################
+    #
+    # Completed with an extranonce2 of the shipped size, the
+    # coinbase must still parse: a scriptSig length that left
+    # room for fewer bytes would shift every output after it.
+    ############################################################
+
+    def test_the_coinbase_leaves_room_for_the_size(self):
+        parts = build_coinbase_parts(vectors.TEMPLATE)
+        extranonce2 = "00" * SHIPPED_EXTRANONCE2_SIZE
+        commitment = vectors.TEMPLATE["default_witness_commitment"]
+
+        for variant in ("txid", "full"):
+            transaction = parts[f"coinb1_{variant}"] + vectors.EXTRANONCE1 + extranonce2 + parts[f"coinb2_{variant}"]
+            outputs = coinbase_outputs(transaction)
+
+            self.assertEqual(len(outputs), 2)
+            self.assertIn(outputs[0], vectors.COINB2)
+            self.assertEqual(outputs[1], "0000000000000000" + to_varint(len(commitment) // 2) + commitment)
+
+
+
+
+
+
+    ############################################################
+    # test_a_share_must_carry_the_size
+    ############################################################
+    #
+    # mining.submit with an extranonce2 of the shipped size
+    # passes the parameter check; the old 4 bytes do not.
+    ############################################################
+
+    def test_a_share_must_carry_the_size(self):
+        def share(extranonce2):
+            return ["x", "00000001", extranonce2, vectors.SHARE_NTIME, vectors.SHARE_NONCE]
+
+        self.assertTrue(validate_share_params(share("00" * SHIPPED_EXTRANONCE2_SIZE)))
+        self.assertFalse(validate_share_params(share("00" * 4)))
+
+
+
+
+
+
+
+
+############################################################
+# TestJobNonce
+############################################################
+#
+# The 4-byte job nonce build_coinbase_parts() puts between
+# the height push and the extranonces.
+############################################################
+
+class TestJobNonce(unittest.TestCase):
+
+
+
+
+
+
+    ############################################################
+    # test_the_nonce_follows_the_height_push
+    ############################################################
+    #
+    # coinb1 ends with the height push and the nonce; coinb2,
+    # everything after the extranonces, is untouched.
+    ############################################################
+
+    def test_the_nonce_follows_the_height_push(self):
+        plain = build_coinbase_parts(vectors.TEMPLATE)
+        parts = build_coinbase_parts(vectors.TEMPLATE, "a1b2c3d4")
+        height_push = bip34_height_push(vectors.TEMPLATE["height"]).hex()
+
+        for variant in ("txid", "full"):
+            self.assertTrue(parts[f"coinb1_{variant}"].endswith(height_push + "a1b2c3d4"))
+            self.assertEqual(parts[f"coinb2_{variant}"], plain[f"coinb2_{variant}"])
+
+
+
+
+
+
+    ############################################################
+    # test_the_scriptsig_length_counts_the_nonce
+    ############################################################
+    #
+    # Completed with the extranonces, the coinbase must still
+    # parse: a scriptSig length that left out the nonce would
+    # shift every output after it.
+    ############################################################
+
+    def test_the_scriptsig_length_counts_the_nonce(self):
+        parts = build_coinbase_parts(vectors.TEMPLATE, "a1b2c3d4")
+        commitment = vectors.TEMPLATE["default_witness_commitment"]
+
+        for variant in ("txid", "full"):
+            outputs = coinbase_outputs(whole_coinbase(parts, variant))
+
+            self.assertEqual(len(outputs), 2)
+            self.assertIn(outputs[0], vectors.COINB2)
+            self.assertEqual(outputs[1], "0000000000000000" + to_varint(len(commitment) // 2) + commitment)
+
+
+
+
+
+
+    ############################################################
+    # test_a_nonce_that_is_not_4_bytes_is_refused
+    ############################################################
+    #
+    # The layout has room for exactly 4 bytes.
+    ############################################################
+
+    def test_a_nonce_that_is_not_4_bytes_is_refused(self):
+        for nonce in ("a1b2c3", "a1b2c3d4e5"):
+            with self.assertRaises(ValueError):
+                build_coinbase_parts(vectors.TEMPLATE, nonce)
 
 
 
